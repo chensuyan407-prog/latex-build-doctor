@@ -24,10 +24,10 @@ On Windows, use the Python 3 interpreter on PATH and pass absolute paths. Adjust
    python3 "$SKILL_DIR/scripts/lx_init.py" --case /input/case.json --out /app/output --work /app/work
    ```
    Prints `case_id`, `output_contract` fields, main file, engine (+ reason), bib tool, reached files, non-TeX materials, local `.cls` template summary (options/macros/checks), fonts and **PRECHECK problems** (missing files, subfolder classes, Linux case mismatches). Choose an explicit entry with `--main FILE`, `--engine xelatex`, `--src DIR`.
-   Confirm the selected main before editing. An explicit CLI entry takes priority over case metadata such as main_tex or primary.
+   Confirm the selected main and engine before editing. An explicit `--engine` takes priority over the top-level `case.json.engine`. An explicit CLI entry takes priority over case metadata such as main_tex or primary.
    Without a declaration, init checks for a full document and excludes included or auxiliary candidates.
    An invalid or ambiguous explicit entry stops the command. Use the full project-relative path to resolve ambiguity.
-2. **Read** `/input/task.md` and `/input/case.json` completely (template, journal, engine, required items, `output_contract`, what may change). Put verifiable template/task regex checks into `work/changes.json` → `requirements`.
+2. **Read** `/input/task.md` and `/input/case.json` completely (template, journal, engine, required items, `output_contract`, what may change). Put each mandatory item from the task into `work/changes.json` → `requirements` (error severity), including required local class fields. The build derives `template_checklist` from these checks and `build_evidence` from actual commands, PDF page count, and log path.
    - **If writing from scratch or migrating into a template**: copy any subfolder `.cls/.sty/.bst` next to your main `.tex` (unchanged), create/update `/app/work/src/main.tex` (with `--main main.tex` if a sample exists in `template/`), convert data tables via `lx_table.py`, and fill required template fields ONLY from `/input` materials (leave visible placeholders + `needs_confirmation` for missing metadata like ORCID/funding).
 3. **Build + diagnose**:
    ```bash
@@ -51,7 +51,7 @@ On Windows, use the Python 3 interpreter on PATH and pass absolute paths. Adjust
    Rebuild (step 3). Repeat until exit `0` or only items requiring human confirmation remain.
 5. **Verify the finished deliverables**:
    Run the checklist on the final build. Use --preview-page N for each critical page beyond the first eight.
-   Use typed JSON values with --set-field for task-specific contract fields, then rebuild.
+   Before handing off, compare nested contract values to the actual artifacts. A blank checklist item, empty log, zero page count for a rendered PDF, or empty change records after edits needs correction. Use typed JSON values with --set-field for other task-specific fields, then rebuild.
    Add unresolved items to needs_confirmation with the source location and the decision needed.
 
 ## 编译与内容保真 Checklist

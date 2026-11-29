@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lx_common import (AUX_EXT, TEX_EXT, VERSION, code_lines, detect_bibtool, detect_engine, extract_pdf_text, iter_files, load_json, read_text, rel, run, sha256_file,
                        tex_env, tool_version, which, write_json, write_text, load_rules)
-from lx_init import project_scan, reach, precheck
+from lx_init import ENGINES, project_scan, reach, precheck
 from lx_log import ROOT_RANK, parse_biber_blg, parse_bibtex_blg, parse_tex_log
 from lx_repair import PACKAGES, chktex_findings, repair_source
 from lx_static import cite_checks, package_checks, parse_bib, scan_project
@@ -582,7 +582,7 @@ def main():
     ap.add_argument("--work", default="/app/work")
     ap.add_argument("--out", default="/app/output")
     ap.add_argument("--main")
-    ap.add_argument("--engine", choices=["pdflatex", "xelatex", "lualatex", "latex", "platex", "uplatex"])
+    ap.add_argument("--engine", choices=ENGINES)
     ap.add_argument("--passes", type=int, default=5)
     ap.add_argument("--timeout", type=int, default=180, help="seconds per tool call")
     ap.add_argument("--budget", type=int, default=420, help="seconds for the whole build sequence")
@@ -634,7 +634,8 @@ def main():
         return 2
     order, pre = reach(src, main_rel, files_info)
     infos = [files_info[f] for f in order if f in files_info]
-    engine = a.engine or changes.get("engine") or (st.get("engine") if st.get("main") == main_rel and st.get("engine_reason") == "--engine" else None) or detect_engine(files_info[main_rel], infos)[0]
+    init_engine = st.get("engine") if st.get("engine_reason") == "--engine" else st.get("case_engine")
+    engine = a.engine or changes.get("engine") or init_engine or detect_engine(files_info[main_rel], infos)[0]
     bibtool = detect_bibtool(infos)[0]
     p2, bibs, missing, fonts, fres = precheck(src, main_rel, order, files_info, engine, bibtool)
     pre += p2
@@ -1068,6 +1069,11 @@ def map_field(f, res, overrides):
     }
     if k in paths:
         return _get(res, paths[k])
+    if k == "build_evidence":
+        return dict(res["build"], log=res["artifacts"]["log"], page_count=res["artifacts"]["pdf_pages"])
+    if k == "template_checklist":
+        return [dict(requirement, item=requirement["desc"], status={True: "passed", False: "failed", None: "unchecked"}[requirement["ok"]])
+                for requirement in res["requirements"]]
     if k in ("fixed_project",):
         return _get(res, "artifacts.src_dir") or "src/"
     if k in ("source", "fixed_source", "tex_source", "fixed_tex", "deliverable_tex", "output_tex", "latex_source", "main_tex"):

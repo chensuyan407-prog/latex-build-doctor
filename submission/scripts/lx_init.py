@@ -321,6 +321,9 @@ def precheck(src, main, order, files_info, engine, bibtool):
     return problems, bibs, missing, fonts, fres
 
 
+ENGINES = ["pdflatex", "xelatex", "lualatex", "latex", "platex", "uplatex"]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--case", default="/input/case.json")
@@ -328,7 +331,7 @@ def main():
     ap.add_argument("--work", default="/app/work")
     ap.add_argument("--src", help="project directory (default: the case.json directory)")
     ap.add_argument("--main", help="main .tex (relative to the project)")
-    ap.add_argument("--engine", choices=["pdflatex", "xelatex", "lualatex", "latex", "platex", "uplatex"])
+    ap.add_argument("--engine", choices=ENGINES)
     ap.add_argument("--keep-src", action="store_true", help="do not overwrite an existing work/src (re-scan only)")
     a = ap.parse_args()
     work, out = os.path.abspath(a.work), os.path.abspath(a.out)
@@ -340,6 +343,10 @@ def main():
         hint = a.main if a.main is not None else declared_main(case)
     except ValueError as exc:
         print("ERROR:", exc)
+        return 2
+    case_engine = case.get("engine")
+    if case_engine is not None and case_engine not in ENGINES:
+        print("ERROR unsupported engine in case.json:", case_engine)
         return 2
     os.makedirs(work, exist_ok=True)
     os.makedirs(out, exist_ok=True)
@@ -394,7 +401,7 @@ def main():
         print("ERROR no primary .tex found; supply --main before rebuilding")
         return 2
     st = {"skill_version": VERSION, "case_id": cid, "case_file": os.path.abspath(a.case) if a.case else None, "input_dir": in_dir, "contract_fields": fields, "output_contract": contract,
-          "explicit_main": main if hint is not None else None,
+          "explicit_main": main if hint is not None else None, "case_engine": case_engine,
           "materials": materials, "mains": mains, "main": main, "created": dt.datetime.now(dt.timezone.utc).isoformat()}
     print("latex-build-doctor %s init" % VERSION)
     print("case_id:", cid, "| contract fields:", fields or "(none found - result.json gets the standard fields)")
@@ -414,12 +421,17 @@ def main():
     if not main:
         print("NO MAIN FILE: no .tex with \\documentclass + \\begin{document}.", "tex files:", sorted(files_info) or "none")
         print("If the task is to write a new document: create work/src/main.tex, then run lx_build.py --main main.tex")
-        st.update({"engine": a.engine or "pdflatex", "bibtool": None, "order": [], "problems": []})
+        st.update({"engine": a.engine or case_engine or "pdflatex", "engine_reason": "--engine" if a.engine else "case.json" if case_engine else None, "bibtool": None, "order": [], "problems": []})
         write_json(os.path.join(work, "state.json"), st)
         write_skeletons(work, out, st)
         return 0
     order, problems = reach(src, main, files_info)
-    engine, why = (a.engine, "--engine") if a.engine else detect_engine(files_info[main], [files_info[f] for f in order if f in files_info])
+    if a.engine:
+        engine, why = a.engine, "--engine"
+    elif case_engine:
+        engine, why = case_engine, "case.json"
+    else:
+        engine, why = detect_engine(files_info[main], [files_info[f] for f in order if f in files_info])
     bibtool, bwhy = detect_bibtool([files_info[f] for f in order if f in files_info])
     p2, bibs, missing, fonts, fres = precheck(src, main, order, files_info, engine, bibtool)
     problems += p2
