@@ -178,7 +178,7 @@ def repair_source(text, file, diagnostics, root, main, gpaths, packages, structu
         cols = len(re.findall("[lcr]", table[2]))
         if not cols or re.search(r"\\(?:begin|end|multicolumn|omit|span|verb)\b", text[table.start(3):table.end(3)]):
             continue
-        simple_table_rows(body, table.start(3), cols, table.end(2), edit)
+        simple_table_rows(body, table.start(3), cols, table.end(2), edit, table[2])
         overfull = any(d["class"] == "overfull_box" and
                        line(table.start()) <= (d.get("line") or 0) <= line(table.end())
                        for d in file_d)
@@ -204,7 +204,7 @@ def repair_source(text, file, diagnostics, root, main, gpaths, packages, structu
     return text, sorted(reasons)
 
 
-def simple_table_rows(body, offset, cols, spec_end, edit):
+def simple_table_rows(body, offset, cols, spec_end, edit, table_spec=""):
     rows = []
     for row in re.finditer(r"(.*?)(?<!\\)\\\\(?:\[[^\]\n]*\])?|(.+)\Z", body, re.S):
         content = row[1] if row[1] is not None else row[2]
@@ -218,7 +218,12 @@ def simple_table_rows(body, offset, cols, spec_end, edit):
         rows.append((content, content_start, len(re.findall(r"(?<!\\)&", content)) + 1))
     counts = [count for _, _, count in rows]
     if len(counts) >= 2 and min(counts) == max(counts) > cols:
-        edit(spec_end, spec_end, "l" * (counts[0] - cols), "extend column spec to consistently wider rows")
+        extra = counts[0] - cols
+        # Extra numeric cells inherit the alignment of the last declared column; any other content stays left-aligned.
+        tail = [re.split(r"(?<!\\)&", row)[cols:] for row, _, _ in rows[1:]]
+        numeric = all(re.fullmatch(r"\s*[-+]?[\d.,]+(?:\s*%)?\s*", cell) for cells in tail for cell in cells)
+        last = [c for c in table_spec if c in "lcr"][-1:] if numeric else []
+        edit(spec_end, spec_end, (last[0] if last else "l") * extra, "extend column spec to consistently wider rows")
     if cols not in counts:
         return
     for content, pos, count in rows:

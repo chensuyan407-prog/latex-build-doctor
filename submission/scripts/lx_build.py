@@ -309,6 +309,9 @@ def source_numbers(orig_root, materials):
             try:
                 txt = extract_pdf_text(p) if p.lower().endswith(".pdf") else read_text(p)[0]
                 nums.update(_canon(x) for x in numbers(txt))
+                if p.lower().endswith((".csv", ".tsv")):
+                    # NUM reads "1.5,2.5,3" as one number: also take every delimited cell on its own
+                    nums.update(_canon(x) for x in numbers(re.sub(r"[,;\t|]", " ", txt)))
             except OSError:
                 pass
     return nums
@@ -521,12 +524,20 @@ def previews(pdf, outdir, pages, key_pages):
     return [rendered[n] for n in sorted(rendered)], failures
 
 
+_REPAIRABLE = {"missing_class", "missing_file", "undefined_cs", "alignment", "brace", "env_mismatch", "math_mode", "runaway", "no_end"}
+
+
+def _open_repairable(log, pre):
+    return sum(1 for d in log + pre if d["class"] in _REPAIRABLE and d["severity"] == "error" and not d.get("cascade_of"))
+
+
 def repair_build(src, work, main, engine, inspect, compile_at, initial, deadline, key_pages):
     candidate = os.path.join(work, "repair_src")
     build = os.path.join(work, "build_repair")
     copy_src(src, candidate)
     result = initial
     rounds, reasons = [], {}
+    first_open = None
     for attempt in range(6):
         files, order, pre, bibs, bibtool = inspect(candidate)
         base = os.path.dirname(main)
@@ -541,6 +552,8 @@ def repair_build(src, work, main, engine, inspect, compile_at, initial, deadline
         if attempt == 5 or time.monotonic() >= deadline or result["timeout"]:
             break
         issues = log + pre
+        if first_open is None:
+            first_open = _open_repairable(log, pre)
         if info["fatal"] and not any(d["class"] == "no_end" for d in log):
             issues.append({"class": "no_end", "severity": "error", "file": main, "message": "TeX stopped before document end"})
         missing = {d["needs_package"] for d in log if d.get("needs_package")} - loaded - set(info["packages"])
@@ -584,6 +597,13 @@ def repair_build(src, work, main, engine, inspect, compile_at, initial, deadline
                 and not any(d["severity"] == "error" for d in bib_errors)
                 and not any(d["severity"] == "error" and d.get("actual") for d in pre)
                 and not any(d["class"] in {"table_columns", "float_label"} and d["severity"] == "error" for d in static))
+    # A staged repair that clears some compiler/precheck errors is kept even when author decisions remain (dangling refs,
+    # required template fields, missing .bib entries): the remaining root causes are reported by the build as usual.
+    partial = (not accepted and bool(hunks) and first_open is not None
+               and _open_repairable(log, pre) < first_open and not info["fatal"])
+    if partial and result["pdf"]:
+        pages = pdf_pages(result["pdf"])
+        partial = pages > 0 and not (which("pdftotext") and chr(0xFFFD) in run(["pdftotext", "-enc", "UTF-8", result["pdf"], "-"], timeout=30)[1])
     issues = []
     if accepted:
         pages = pdf_pages(result["pdf"])
@@ -596,10 +616,10 @@ def repair_build(src, work, main, engine, inspect, compile_at, initial, deadline
             if code or "\ufffd" in extracted:
                 issues.append("candidate PDF text extraction failed")
         accepted = not issues
-    detail = {"accepted": bool(accepted), "diff": patch, "rounds": rounds, "verification_issues": issues,
+    detail = {"accepted": bool(accepted or partial), "complete": bool(accepted), "diff": patch, "rounds": rounds, "verification_issues": issues,
               "log_summary": {"fatal": info["fatal"], "pages": info["pdf_pages"],
                               "diagnostics": [_short(d) for d in unresolved[:30]]}}
-    if not accepted:
+    if not (accepted or partial):
         return src, initial, [], detail
     records = [{"file": h["file"], "line": h["new_start"], "from": h["old"], "to": h["new"],
                 "reason": ", ".join(sorted(reasons[h["file"]])), "type": "auto_fix"} for h in hunks]
@@ -619,6 +639,11 @@ def main():
     ap.add_argument("--timeout", type=int, default=180, help="seconds per tool call")
     ap.add_argument("--budget", type=int, default=420, help="seconds for the whole build sequence")
     ap.add_argument("--auto-fix", action="store_true", help="try verified repairs on a staged source copy")
+    ap.add_argument("--record", metavar="REASON", help="before building, document every undocumented edit of work/src with this reason (same as lx_record.py --auto)")
+    ap.add_argument("--require", action="append", default=[], metavar="DESC=>REGEX",
+                    help="add an error-level requirement (regex over the sources) to work/changes.json; repeatable")
+    ap.add_argument("--set-field", action="append", default=[], metavar="KEY=VALUE",
+                    help="set an output_contract field override (JSON value or string) in work/changes.json; repeatable")
     ap.add_argument("--no-repro", action="store_true", help="skip the second clean build")
     ap.add_argument("--shell-escape", action="store_true")
     ap.add_argument("--epoch", default=None, help="SOURCE_DATE_EPOCH (default %s)" % EPOCH_DEFAULT)
@@ -639,6 +664,29 @@ def main():
     if not isinstance(changes, dict):
         changes = {}
     bad_changes = changes == {} and os.path.isfile(os.path.join(work, "changes.json"))
+    if (a.record or a.require or a.set_field) and not bad_changes:
+        changes.setdefault("changes", [])
+        for item in a.set_field:
+            key, sep, raw = item.partition("=")
+            if sep and key.strip():
+                try:
+                    value = json.loads(raw)
+                except ValueError:
+                    value = raw
+                changes.setdefault("fields", {})[key.strip()] = {"value": value}
+        for item in a.require:
+            desc, sep, pattern = item.partition("=>")
+            if sep and pattern.strip() and not any(r.get("pattern") == pattern.strip() for r in changes.setdefault("requirements", [])):
+                changes["requirements"].append({"id": "Q%d" % (len(changes["requirements"]) + 1), "desc": desc.strip(), "pattern": pattern.strip(), "severity": "error"})
+        if a.record and os.path.isdir(orig):
+            recorded, _ = diff_project(orig, src)
+            audit_changes(recorded, changes["changes"])
+            for h in recorded:
+                if not h.get("records"):
+                    new_file = h["kind"] in ("new_file", "binary_or_other")
+                    changes["changes"].append({"file": h["file"], "line": h.get("new_start") or 1, "from": "" if new_file else h["old"], "to": "" if new_file else h["new"],
+                                               "reason": a.record, "type": "new_file" if new_file else "fix"})
+        write_json(os.path.join(work, "changes.json"), changes)
     hint_main = a.main if a.main is not None else changes.get("main", st.get("explicit_main"))
     try:
         files_info, mains, main_rel, roots = project_scan(src, hint_main)
@@ -694,9 +742,14 @@ def main():
         repaired, R, records, repair_detail = repair_build(src, work, main_rel, engine, inspect,
                                                            compile_at, R, deadline, a.preview_page)
         if repaired != src:
+            work_src = src
             src, bdir = repaired, os.path.join(work, "build_repair")
             files_info, order, pre, bibs, bibtool = inspect(src)
             changes["changes"] = (changes.get("changes") or []) + records
+            if not bad_changes:
+                # Keep accepted repairs: later plain builds and manual edits start from the repaired source, already recorded.
+                copy_src(src, work_src)
+                write_json(os.path.join(work, "changes.json"), changes)
     main_dir_rel = os.path.dirname(main_rel)
     proj_files_main = [os.path.relpath(os.path.join(src, f), os.path.join(src, main_dir_rel)).replace(os.sep, "/") for f in files_info] + \
                       [os.path.relpath(os.path.join(src, b), os.path.join(src, main_dir_rel)).replace(os.sep, "/") for b in bibs]
@@ -966,8 +1019,8 @@ def main():
                                 "undefined_references": undef_ref, "undefined_citations": undef_cite, "overfull_boxes": [_short(d) for d in overfull[:20]],
                                 "missing_glyphs": sorted({d["char"] for d in glyphs})[:50], "warnings": sum(1 for d in D if d["severity"] == "warning")},
         "requirements": reqs,
-        "changes": change_log,
-        "change_records": recs,
+        "changes": [dict(c, file=_out_path(c.get("file")), src_file=c.get("file")) for c in change_log],
+        "change_records": [dict(c, file=_out_path(c.get("file")), src_file=c.get("file")) for c in recs],
         "sources": {"input_dir": st.get("input_dir"), "materials": st.get("materials"), "original_snapshot": "work/orig (unchanged input)",
                     "fact_guard": {"numbers_changed_in_edits": [_short(d) for d in audit if d["class"] == "number_changed"],
                                    "keys_changed_in_edits": [_short(d) for d in audit if d["class"] == "key_changed"],
@@ -1013,6 +1066,11 @@ def link_origins(D):
             d["likely_origin"] = "%s:%s" % (o.get("file"), o.get("line"))
             d["cascade_of"] = o["id"]
             d["hint"] = (d.get("hint") or "") + " Opened at %s:%s (%s)." % (o.get("file"), o.get("line"), o["message"][:80])
+
+
+def _out_path(rel_file):
+    """result.json paths are relative to the output directory; edited sources are published under src/."""
+    return "src/" + rel_file if rel_file and not str(rel_file).startswith("src/") else rel_file
 
 
 def _short(d):
@@ -1065,7 +1123,12 @@ def contract_result(state, res, overrides):
     if isinstance(specs, list):
         specs = {entry.get("name", entry.get("field")): entry for entry in specs if isinstance(entry, dict)}
     specs = specs if isinstance(specs, dict) else {}
-    result = {"case_id": res["case_id"], "status": res["status"]} if explicit else dict(res)
+    # A schema that forbids extra properties gets exactly its declared fields: no extra case_id/status/output_contract echo.
+    strict = explicit and schema.get("additionalProperties") is False
+    if strict:
+        result = {key: res[key] for key in ("case_id", "status") if key in specs}
+    else:
+        result = {"case_id": res["case_id"], "status": res["status"]} if explicit else dict(res)
     unmapped = []
     for key in state.get("contract_fields") or []:
         if key == "case_id":
@@ -1079,7 +1142,8 @@ def contract_result(state, res, overrides):
         if value is None and key not in res and key not in overrides:
             unmapped.append(key)
         result[key] = fit_field(value, specs.get(key))
-    result["output_contract"] = {key: result.get(key) for key in state.get("contract_fields") or [] if key != "case_id"}
+    if not strict or "output_contract" in specs:
+        result["output_contract"] = {key: result.get(key) for key in state.get("contract_fields") or [] if key != "case_id"}
     return result, unmapped
 
 
@@ -1098,6 +1162,9 @@ def map_field(f, res, overrides):
         "previews": "artifacts.previews", "preview_paths": "artifacts.previews", "pdf_pages": "artifacts.pdf_pages",
         "remaining_issues": "diagnostics_summary.root_causes", "errors": "diagnostics_summary.root_causes",
         "compile_log": "artifacts.log", "build_log": "artifacts.log",
+        "engine": "build.engine", "bibtool": "build.bibtool", "bib_tool": "build.bibtool", "page_count": "artifacts.pdf_pages",
+        "pages": "artifacts.pdf_pages", "sha256": "artifacts.pdf_sha256", "pdf_sha256": "artifacts.pdf_sha256",
+        "overfull_boxes": "diagnostics_summary.overfull_boxes", "missing_glyphs": "diagnostics_summary.missing_glyphs", "notes": "notes",
     }
     if k in paths:
         return _get(res, paths[k])

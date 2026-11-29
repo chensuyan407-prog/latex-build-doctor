@@ -413,6 +413,10 @@ def main():
     for cp in local_cls[:4]:
         ci = inspect_cls(cp)
         print("local template %s: base=%s options=%s cmds=%s checks=%s" % (rel(cp, src), ci["base_class"], ci["options"][:8], ci["commands"][:12], ci["checks"][:4]))
+        if ci["required_commands"]:
+            print("  template REQUIRES (compile error when missing): " + ", ".join("\\" + c + "{...}" for c in ci["required_commands"]))
+        if "twocolumn" in ci["class_options"]:
+            print("  template layout is twocolumn: short content fills only the left column - expected, not a width bug")
     task = os.path.join(in_dir, "task.md")
     if os.path.isfile(task):
         print("task file:", task, "(read it fully)")

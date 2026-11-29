@@ -180,6 +180,43 @@ def main():
     aud_warns = [x for x in dg_t if x.get("source") == "audit" and x.get("severity") != "info"]
     check("v02_record_and_longtable", rt.returncode == 0 and rr.returncode == 0 and r1.returncode == 0 and res_t["status"] == "success" and not aud_warns,
           "status=%s aud=%s" % (res_t["status"], aud_warns))
+    # 14 strict output schema: only declared properties, no extra case_id/status/output_contract echo
+    schema = {"type": "object", "additionalProperties": False, "required": ["fixed_source", "compile_status"],
+              "properties": {"fixed_source": {"type": "string"}, "compile_status": {"type": "string"}}}
+    d, inp = case("strict_schema", {"case.json": json.dumps({"case_id": "strict", "output_contract": schema}), "main.tex": DOC % "Strict schema."})
+    r0, r1, res, D = init_build(d, inp)
+    check("v03_strict_schema_contract", set(res) == {"fixed_source", "compile_status"} and res["compile_status"] == "success" and res["fixed_source"] == "src/main.tex",
+          "keys=%s" % sorted(res))
+    # 15 CSV rows are numbers of the materials: a table typeset from data.csv is not 'numbers not in materials'
+    d, inp = case("csv_numbers", {"case.json": CASE % "csv_numbers", "data.csv": "a,b,c\nS1,41.7,22.31\nS2,43.2,23.05\n", "main.tex": DOC % "Intro."})
+    r0, r1, res, D = init_build(d, inp)
+    tab = "\\begin{tabular}{lrr}\n S1 & 41.7 & 22.31 \\\\\n S2 & 43.2 & 23.05 \\\\\n\\end{tabular}"
+    mt = os.path.join(d, "work", "src", "main.tex")
+    open(mt, "w", encoding="utf-8", newline="\n").write(DOC % ("Intro.\n" + tab))
+    r1 = py([os.path.join(S, "lx_build.py"), "--work", os.path.join(d, "work"), "--out", os.path.join(d, "output"), "--quiet"])
+    res = json.load(open(os.path.join(d, "output", "result.json"), encoding="utf-8"))
+    check("v03_csv_numbers_in_materials", not res["sources"]["fact_guard"]["numbers_not_in_materials"] and res["status"] == "success",
+          "not_in_materials=%s status=%s" % (res["sources"]["fact_guard"]["numbers_not_in_materials"][:3], res["status"]))
+    # 16 auto-fix keeps repairs that clear errors while an author decision is left; they persist in work/src + changes.json
+    cls = ("\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesClass{jcsa}\n\\LoadClass{article}\n\\def\\@jn{}\n\\newcommand{\\journalname}[1]{\\gdef\\@jn{#1}}\n"
+           "\\AtBeginDocument{\\ifx\\@jn\\@empty\\ClassError{jcsa}{\\string\\journalname\\space is required}{add it}\\fi}\n")
+    d, inp = case("autofix_partial", {"case.json": CASE % "autofix_partial", "main.tex": "\\documentclass{jcsa}\n\\begin{document}\nText.\n\\end{document}\n", "template/jcsa.cls": cls})
+    r0 = py([os.path.join(S, "lx_init.py"), "--case", os.path.join(inp, "case.json"), "--work", os.path.join(d, "work"), "--out", os.path.join(d, "output")])
+    r1 = py([os.path.join(S, "lx_build.py"), "--work", os.path.join(d, "work"), "--out", os.path.join(d, "output"), "--quiet", "--auto-fix"])
+    res = json.load(open(os.path.join(d, "output", "result.json"), encoding="utf-8"))
+    ch = json.load(open(os.path.join(d, "work", "changes.json"), encoding="utf-8"))
+    af = res["build"].get("auto_fix") or {}
+    check("v03_autofix_partial_writeback",
+          af.get("accepted") and not af.get("complete") and os.path.isfile(os.path.join(d, "work", "src", "jcsa.cls")) and any(c.get("type") == "auto_fix" for c in ch["changes"])
+          and res["status"] != "success", "accepted=%s complete=%s records=%d status=%s" % (af.get("accepted"), af.get("complete"), len(ch["changes"]), res["status"]))
+    # 17 numeric column added by the table repair inherits the neighbouring alignment
+    tex = ("\\documentclass{article}\n\\usepackage{booktabs}\n\\begin{document}\n\\begin{tabular}{lcc}\n\\toprule\nA & B & C & D \\\\\n\\midrule\n"
+           "x & 1.5 & 2.5 & 3.5 \\\\\ny & 4.5 & 5.5 & 6.5 \\\\\n\\bottomrule\n\\end{tabular}\n\\end{document}\n")
+    d, inp = case("table_extend", {"case.json": CASE % "table_extend", "main.tex": tex})
+    r0 = py([os.path.join(S, "lx_init.py"), "--case", os.path.join(inp, "case.json"), "--work", os.path.join(d, "work"), "--out", os.path.join(d, "output")])
+    r1 = py([os.path.join(S, "lx_build.py"), "--work", os.path.join(d, "work"), "--out", os.path.join(d, "output"), "--quiet", "--auto-fix"])
+    fixed = open(os.path.join(d, "output", "src", "main.tex"), encoding="utf-8").read()
+    check("v03_table_spec_extension_numeric", "{lccc}" in fixed, "spec=%s" % (fixed.split("\\begin{tabular}")[1].split("\n")[0] if "\\begin{tabular}" in fixed else "?"))
     json.dump({"checks": checks, "passed": sum(c["passed"] for c in checks), "total": len(checks)}, open(os.path.join(ROOT, "execution", "results", "robustness.json"), "w", encoding="utf-8"), indent=1)
     json.dump(CMDS, open(os.path.join(ROOT, "execution", "results", "commands_robustness.json"), "w", encoding="utf-8"), indent=1)
     for sub in os.listdir(OUT):

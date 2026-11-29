@@ -516,15 +516,19 @@ def inspect_cls(path):
     """Extract declared options, commands, required checks, and ClassError/Warning hints from a local .cls/.sty."""
     text, _ = read_text(path)
     base_class = None
-    m = re.search(r"\\LoadClass(?:\[[^\]]*\])?\{([^}]+)\}", text)
+    m = re.search(r"\\LoadClass(?:\[([^\]]*)\])?\{([^}]+)\}", text)
+    class_options = []
     if m:
-        base_class = m.group(1).strip()
+        base_class = m.group(2).strip()
+        class_options = split_csv(m.group(1) or "")
     options = sorted(set(re.findall(r"\\DeclareOption\*?\{([^}]+)\}", text)))[:25]
-    cmds = sorted(set(re.findall(r"\\(?:newcommand|renewcommand|providecommand|def)\s*\\([A-Za-z][A-Za-z0-9]*)", text)))
+    cmds = sorted(set(re.findall(r"\\(?:newcommand|renewcommand|providecommand|def)\*?\s*\{?\\([A-Za-z][A-Za-z0-9]*)", text)))
     cmds = [c for c in cmds if not c.startswith("@")][:35]
     errs = [re.sub(r"\s+", " ", x).strip()[:120] for x in re.findall(r"\\Class(?:Error|Warning(?:NoLine)?)\{[^}]*\}\{([^}]*)\}", text)][:10]
     pkgs = sorted(set(p for g in re.findall(r"\\RequirePackage(?:\[[^\]]*\])?\{([^}]+)\}", text) for p in split_csv(g)))[:25]
-    return {"base_class": base_class, "options": options, "commands": cmds, "requires": pkgs, "checks": errs}
+    required = sorted(set(re.findall(r"\\string\\([A-Za-z]+)\\space\s+is required", text)))
+    return {"base_class": base_class, "class_options": class_options, "options": options, "commands": cmds, "requires": pkgs, "checks": errs,
+            "required_commands": required}
 
 
 def extract_pdf_text(path):
