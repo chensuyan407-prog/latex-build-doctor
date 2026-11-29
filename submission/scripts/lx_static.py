@@ -531,10 +531,10 @@ def cite_checks(cites, bibentries, has_thebib_keys, bibtool=None):
             continue
         if k.lower() in lower:
             if bibtool == "biber":
-                F.append({"class": "undefined_cite", "severity": "warning", "file": f, "line": ln, "message": "\\%s{%s}: key differs only in case from %s (biber is case-sensitive)" % (c, k, lower[k.lower()]),
+                F.append({"class": "undefined_cite", "severity": "error", "file": f, "line": ln, "message": "\\%s{%s}: key differs only in case from %s (biber is case-sensitive)" % (c, k, lower[k.lower()]),
                           "hint": "Biber keys are case-sensitive: check whether %s is intended." % lower[k.lower()], "key": k, "suggestions": [lower[k.lower()]], "source": "static"})
             else:
-                F.append({"class": "undefined_cite", "severity": "info", "file": f, "line": ln, "message": "\\%s{%s}: key differs in case from %s (BibTeX is case-insensitive)" % (c, k, lower[k.lower()]),
+                F.append({"class": "undefined_cite", "severity": "warning", "file": f, "line": ln, "message": "\\%s{%s}: key differs in case from %s (BibTeX is case-insensitive)" % (c, k, lower[k.lower()]),
                           "hint": "BibTeX is case-insensitive; do not modify the author's \\cite key.", "key": k, "source": "static"})
             continue
         sug = difflib.get_close_matches(k, list(keys), n=2, cutoff=0.7)

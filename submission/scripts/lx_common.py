@@ -359,8 +359,6 @@ def detect_engine(main_info, all_info):
         m = magic.lower()
         for e in ("xelatex", "lualatex", "pdflatex", "latex", "uplatex", "platex"):
             if e in m:
-                if req_eng and (e not in ("xelatex", "lualatex") or (req_eng == "lualatex" and e != "lualatex")):
-                    return req_eng, "%s (overriding %% !TEX program = %s)" % (req_reason, magic)
                 return e, "% !TEX program = " + magic
     if req_eng:
         return req_eng, req_reason
