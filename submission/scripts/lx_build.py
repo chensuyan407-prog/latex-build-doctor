@@ -213,6 +213,17 @@ def audit_changes(hunks, records):
     """Every hunk needs a record; records must match a hunk; facts (numbers, cite/ref/label keys) must not drift silently."""
     findings = []
     used = set()
+    # Track project-wide moved numbers and \label keys so splitting a table into an \input subfile is not flagged as deletion
+    g_old_nums, g_new_nums = [], []
+    g_old_lbls, g_new_lbls = [], []
+    for h in hunks:
+        g_old_nums.extend(numbers(_body(h["old"])))
+        g_new_nums.extend(numbers(_body(h["new"])))
+        g_old_lbls.extend(k.strip() for g in re.findall(r"\\label\{([^}]*)\}", h["old"]) for k in g.split(",") if k.strip())
+        g_new_lbls.extend(k.strip() for g in re.findall(r"\\label\{([^}]*)\}", h["new"]) for k in g.split(",") if k.strip())
+    moved_lost_nums = _multiset_minus(g_old_nums, _multiset_minus(g_old_nums, g_new_nums))
+    moved_added_nums = list(moved_lost_nums)
+    moved_labels = set(g_old_lbls) & set(g_new_lbls)
     for k, h in enumerate(hunks):
         h["id"] = "H%03d" % (k + 1)
         match = []
@@ -242,8 +253,14 @@ def audit_changes(hunks, records):
             on, nn = sorted(numbers(_body(h["old"]))), sorted(numbers(_body(h["new"])))
             if on != nn:
                 acc = any(records[j].get("accept_numbers") for j in match)
-                lost = _multiset_minus(on, nn)
-                new = _multiset_minus(nn, on)
+                lost = _multiset_minus(_multiset_minus(on, nn), moved_lost_nums)
+                new = _multiset_minus(_multiset_minus(nn, on), moved_added_nums)
+                for _x in _multiset_minus(on, nn):
+                    if _x in moved_lost_nums:
+                        moved_lost_nums.remove(_x)
+                for _x in _multiset_minus(nn, on):
+                    if _x in moved_added_nums:
+                        moved_added_nums.remove(_x)
                 if lost or new:
                     findings.append({"class": "number_changed", "severity": "info" if acc else "warning", "file": h["file"], "line": h.get("new_start"), "source": "audit",
                                      "message": "numbers changed in this edit: removed %s added %s" % (lost[:8], new[:8]), "accepted": acc,
@@ -251,8 +268,11 @@ def audit_changes(hunks, records):
             fam = {"citation": r"\\(?:[cC]ite\w*|[pP]arencite|[tT]extcite|[aA]utocite|footcite|supercite|nocite)\*?(?:\[[^\]]*\])*\{([^}]*)\}",
                    "reference": r"\\(?:ref|eqref|pageref|autoref|[cC]ref|vref|nameref|labelcref)\*?\{([^}]*)\}", "label": r"\\label\{([^}]*)\}"}
             for cmd, rx in fam.items():
-                ko = {k.strip() for g in re.findall(rx, h["old"]) for k in g.split(",")}
-                kn = {k.strip() for g in re.findall(rx, h["new"]) for k in g.split(",")}
+                ko = {k.strip() for g in re.findall(rx, h["old"]) for k in g.split(",") if k.strip()}
+                kn = {k.strip() for g in re.findall(rx, h["new"]) for k in g.split(",") if k.strip()}
+                if cmd == "label":
+                    ko = ko - moved_labels
+                    kn = kn - moved_labels
                 if ko != kn and ko:
                     acc = any(records[j].get("accept_keys") for j in match)
                     findings.append({"class": "key_changed", "severity": "info" if acc else "warning", "file": h["file"], "line": h.get("new_start"), "source": "audit",
@@ -461,7 +481,8 @@ def valid_preview(path):
                         return False
                 elif kind == b"IEND":
                     return (not data and not stream.read(1) and rows is not None and decoder.eof
-                            and len(rows) == size and all(f <= 4 for f in rows[::stride]))
+                            and len(rows) == size and all(f <= 4 for f in rows[::stride])
+                            and (height < 2 or len(set(rows[stride:])) > 4))
     except (OSError, struct.error, zlib.error, OverflowError):
         return False
 
@@ -526,6 +547,17 @@ def repair_build(src, work, main, engine, inspect, compile_at, initial, deadline
         packages = [p for p in PACKAGES if p in missing]
         gpaths = [g for f in order for g in files[f]["graphicspath"]]
         applied = []
+        main_dir = Path(candidate) / base if base else Path(candidate)
+        for d in pre:
+            where = d.get("found_at")
+            if where:
+                src_tpl = Path(candidate) / where
+                dst_tpl = main_dir / os.path.basename(where)
+                if src_tpl.is_file() and not dst_tpl.exists():
+                    shutil.copy2(src_tpl, dst_tpl)
+                    rel_dst = rel(str(dst_tpl), candidate)
+                    reasons.setdefault(rel_dst, set()).add("copy local template file")
+                    applied.append(rel_dst)
         for f in order:
             path = Path(candidate) / f
             text, encoding = read_text(path)
